@@ -12,7 +12,6 @@ async function getMedia() {
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
     });
   } catch (err) {
-    // camera failed -> try audio only
     try {
       return await navigator.mediaDevices.getUserMedia({ audio: true });
     } catch {
@@ -25,11 +24,12 @@ export function useRoom(code, name) {
   const [status, setStatus] = useState("joining"); // joining | joined | reconnecting | error
   const [error, setError] = useState("");
   const [localStream, setLocalStream] = useState(null);
-  const [peers, setPeers] = useState({}); // id -> { id, name, stream }
+  const [peers, setPeers] = useState({});
   const [hostId, setHostId] = useState(null);
   const [selfId, setSelfId] = useState(null);
   const [micOn, setMicOn] = useState(true);
   const [camOn, setCamOn] = useState(true);
+  const [watch, setWatch] = useState(null); // { url, playing, time } | null
   const localRef = useRef(null);
 
   useEffect(() => {
@@ -63,7 +63,6 @@ export function useRoom(code, name) {
       return pc;
     };
 
-    // The newcomer calls every person already in the room
     const callPeer = async (id) => {
       const pc = makePC(id);
       const offer = await pc.createOffer();
@@ -86,7 +85,6 @@ export function useRoom(code, name) {
       }
     };
 
-    // Process signals per peer one at a time so ICE never beats the offer
     const onSignal = (msg) => {
       const prev = queues.get(msg.from) || Promise.resolve();
       queues.set(
@@ -98,10 +96,10 @@ export function useRoom(code, name) {
     const onPeerJoined = ({ id, name }) => upsertPeer(id, { name });
     const onPeerLeft = ({ id }) => dropPeer(id);
     const onHostChanged = ({ hostId }) => setHostId(hostId);
+    const onWatch = (s) => setWatch(s ? { ...s } : null); // new object each time so the player re-syncs
     const onDisconnect = () => !cancelled && setStatus("reconnecting");
 
     const join = () => {
-      // fresh start on every (re)connect
       pcs.forEach((pc) => pc.close());
       pcs.clear();
       queues.clear();
@@ -116,6 +114,7 @@ export function useRoom(code, name) {
         }
         setSelfId(res.selfId);
         setHostId(res.hostId);
+        setWatch(res.watch ? { ...res.watch } : null);
         res.peers.forEach((p) => upsertPeer(p.id, { name: p.name }));
         setStatus("joined");
         res.peers.forEach((p) => callPeer(p.id).catch((e) => console.warn("call error", e)));
@@ -141,6 +140,7 @@ export function useRoom(code, name) {
         socket.on("peer:joined", onPeerJoined);
         socket.on("peer:left", onPeerLeft);
         socket.on("host:changed", onHostChanged);
+        socket.on("watch:update", onWatch);
         socket.on("disconnect", onDisconnect);
         socket.on("connect", join);
         socket.on("connect_error", () => {
@@ -167,6 +167,7 @@ export function useRoom(code, name) {
       socket.off("peer:joined", onPeerJoined);
       socket.off("peer:left", onPeerLeft);
       socket.off("host:changed", onHostChanged);
+      socket.off("watch:update", onWatch);
       socket.off("disconnect", onDisconnect);
       socket.off("connect", join);
       socket.off("connect_error");
@@ -192,5 +193,17 @@ export function useRoom(code, name) {
     setCamOn(t.enabled);
   }, []);
 
-  return { status, error, localStream, peers, hostId, selfId, micOn, camOn, toggleMic, toggleCam };
+  /* ----- watch party actions ----- */
+  const watchSet = useCallback((url) => socket.emit("watch:set", { url }), []);
+  const watchControl = useCallback((playing, time) => socket.emit("watch:control", { playing, time }), []);
+  const watchClose = useCallback(() => socket.emit("watch:close"), []);
+  const watchSync = useCallback(
+    () => new Promise((resolve) => socket.timeout(3000).emit("watch:sync", (err, s) => resolve(err ? null : s))),
+    []
+  );
+
+  return {
+    status, error, localStream, peers, hostId, selfId, micOn, camOn, toggleMic, toggleCam,
+    watch, watchSet, watchControl, watchClose, watchSync,
+  };
 }

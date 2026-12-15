@@ -4,10 +4,10 @@ import cors from "cors";
 import crypto from "crypto";
 import { Server } from "socket.io";
 
-const PORT = process.env.PORT || 4000 || "https://3pmtnwbd-4000.inc1.devtunnels.ms/";
+const PORT = process.env.PORT || 4000;
 const ORIGINS = (process.env.CLIENT_ORIGIN || "http://localhost:5173").split(",");
 const MAX_USERS = 5;
-const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // no 0/O/1/I confusion
+const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
 const app = express();
 app.use(cors({ origin: ORIGINS }));
@@ -17,8 +17,10 @@ const server = http.createServer(app);
 const io = new Server(server, { cors: { origin: ORIGINS } });
 
 /**
- * rooms: Map<code, { code, hostId, members: Map<socketId, {name, joinedAt}>, emptySince }>
- * (in memory for now; Postgres comes in step 3)
+ * rooms: Map<code, {
+ *   code, hostId, members: Map<socketId,{name,joinedAt}>, emptySince,
+ *   watch: null | { url, playing, time, updatedAt }
+ * }>
  */
 const rooms = new Map();
 
@@ -32,12 +34,26 @@ function genCode() {
 
 const normCode = (c) => String(c || "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6);
 
+// What the movie state looks like *right now* (time is extrapolated while playing)
+function snapshot(room) {
+  const w = room?.watch;
+  if (!w) return null;
+  const time = w.playing ? w.time + (Date.now() - w.updatedAt) / 1000 : w.time;
+  return { url: w.url, playing: w.playing, time };
+}
+
+// Returns the room only if this socket is its host
+function hostRoom(socket) {
+  const room = rooms.get(socket.data.code);
+  return room && room.hostId === socket.id ? room : null;
+}
+
 /* ---------- REST ---------- */
 app.get("/health", (_, res) => res.json({ ok: true }));
 
 app.post("/api/rooms", (_, res) => {
   const code = genCode();
-  rooms.set(code, { code, hostId: null, members: new Map(), emptySince: Date.now() });
+  rooms.set(code, { code, hostId: null, members: new Map(), emptySince: Date.now(), watch: null });
   res.json({ code });
 });
 
@@ -62,9 +78,10 @@ function leaveRoom(socket) {
 
   if (room.members.size === 0) {
     room.hostId = null;
+    room.watch = null;
     room.emptySince = Date.now();
   } else if (room.hostId === socket.id) {
-    room.hostId = room.members.keys().next().value; // oldest member becomes host
+    room.hostId = room.members.keys().next().value;
     io.to(code).emit("host:changed", { hostId: room.hostId });
   }
 }
@@ -85,28 +102,66 @@ io.on("connection", (socket) => {
 
     room.members.set(socket.id, { name, joinedAt: Date.now() });
     room.emptySince = null;
-    if (!room.hostId) room.hostId = socket.id; // first one in is the host
+    if (!room.hostId) room.hostId = socket.id;
 
     socket.join(code);
     socket.data.code = code;
     socket.to(code).emit("peer:joined", { id: socket.id, name });
 
-    ack({ ok: true, selfId: socket.id, hostId: room.hostId, peers });
+    ack({ ok: true, selfId: socket.id, hostId: room.hostId, peers, watch: snapshot(room) });
   });
 
-  // WebRTC signaling relay (offer / answer / ICE)
+  // WebRTC signaling relay
   socket.on("signal", ({ to, data } = {}) => {
     const code = socket.data.code;
     if (!code || !to) return;
-    if (!io.sockets.adapter.rooms.get(code)?.has(to)) return; // same room only
+    if (!io.sockets.adapter.rooms.get(code)?.has(to)) return;
     io.to(to).emit("signal", { from: socket.id, data });
+  });
+
+  /* ----- Watch party (host only) ----- */
+  socket.on("watch:set", (payload) => {
+    const room = hostRoom(socket);
+    if (!room) return;
+    const url = String(payload?.url || "").trim();
+    try {
+      const u = new URL(url);
+      if (!/^https?:$/.test(u.protocol) || url.length > 2048) return;
+    } catch {
+      return;
+    }
+    room.watch = { url, playing: false, time: 0, updatedAt: Date.now() };
+    io.to(room.code).emit("watch:update", snapshot(room)); // everyone, including host
+  });
+
+  socket.on("watch:control", (payload) => {
+    const room = hostRoom(socket);
+    if (!room || !room.watch) return;
+    const time = Number(payload?.time);
+    if (!Number.isFinite(time) || time < 0) return;
+    room.watch.playing = !!payload?.playing;
+    room.watch.time = time;
+    room.watch.updatedAt = Date.now();
+    socket.to(room.code).emit("watch:update", snapshot(room)); // everyone except host
+  });
+
+  socket.on("watch:close", () => {
+    const room = hostRoom(socket);
+    if (!room) return;
+    room.watch = null;
+    io.to(room.code).emit("watch:update", null);
+  });
+
+  // Guest asks "where is the movie right now?"
+  socket.on("watch:sync", (ack) => {
+    if (typeof ack !== "function") return;
+    ack(snapshot(rooms.get(socket.data.code)));
   });
 
   socket.on("room:leave", () => leaveRoom(socket));
   socket.on("disconnect", () => leaveRoom(socket));
 });
 
-// Delete rooms that have been empty for more than 2 minutes
 setInterval(() => {
   const now = Date.now();
   for (const [code, room] of rooms) {

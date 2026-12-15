@@ -1,19 +1,21 @@
 import { useState } from "react";
-import { Mic, MicOff, Video, VideoOff, PhoneOff, Link2, Users, KeyRound } from "lucide-react";
+import { Mic, MicOff, Video, VideoOff, PhoneOff, Link2, Users, KeyRound, Film } from "lucide-react";
 import { useRoom } from "../hooks/useRoom";
 import VideoTile from "./VideoTile";
+import Player from "./Player";
+import WatchModal from "./WatchModal";
 
 export default function Room({ code, name, onLeave }) {
-  const { status, error, localStream, peers, hostId, selfId, micOn, camOn, toggleMic, toggleCam } =
-    useRoom(code, name);
+  const {
+    status, error, localStream, peers, hostId, selfId, micOn, camOn, toggleMic, toggleCam,
+    watch, watchSet, watchControl, watchClose, watchSync,
+  } = useRoom(code, name);
+
   const [toast, setToast] = useState("");
+  const [modal, setModal] = useState(false);
 
   const copy = async (text, label) => {
-    try {
-      await navigator.clipboard.writeText(text);
-    } catch {
-      /* ignore */
-    }
+    try { await navigator.clipboard.writeText(text); } catch { /* ignore */ }
     setToast(`${label} copied!`);
     setTimeout(() => setToast(""), 1600);
   };
@@ -39,9 +41,19 @@ export default function Room({ code, name, onLeave }) {
     );
   }
 
+  const isHost = selfId === hostId;
   const remote = Object.values(peers);
   const total = remote.length + 1;
   const inviteLink = `${window.location.origin}/?room=${code}`;
+
+  const tiles = (
+    <>
+      <VideoTile stream={localStream} name={name} isSelf isHost={isHost} showAvatar={!camOn} micOff={!micOn} />
+      {remote.map((p) => (
+        <VideoTile key={p.id} stream={p.stream} name={p.name} isHost={p.id === hostId} showAvatar={!p.stream} />
+      ))}
+    </>
+  );
 
   return (
     <div className="room">
@@ -50,36 +62,30 @@ export default function Room({ code, name, onLeave }) {
           <div className="chip key" title="Click to copy room key" onClick={() => copy(code, "Room key")}>
             <KeyRound size={15} /> {code}
           </div>
-          <div className="chip hide-sm">
-            <Users size={15} /> {total} / 5
-          </div>
+          <div className="chip hide-sm"><Users size={15} /> {total} / 5</div>
           {status === "reconnecting" && <div className="chip">Reconnecting…</div>}
         </div>
         <div className="chip hide-sm">
-          {selfId === hostId ? "👑 You are the host" : "Watching as guest"}
+          {isHost ? "👑 You are the host" : watch ? "🎬 Watching with the group" : "Guest"}
         </div>
       </header>
 
       <main className="stage">
-        <div className="grid" data-n={total}>
-          <VideoTile
-            stream={localStream}
-            name={name}
-            isSelf
-            isHost={selfId === hostId}
-            showAvatar={!camOn}
-            micOff={!micOn}
-          />
-          {remote.map((p) => (
-            <VideoTile
-              key={p.id}
-              stream={p.stream}
-              name={p.name}
-              isHost={p.id === hostId}
-              showAvatar={!p.stream}
+        {watch ? (
+          <div className="theatre">
+            <Player
+              key={watch.url}
+              watch={watch}
+              isHost={isHost}
+              onControl={watchControl}
+              onSync={watchSync}
+              onClose={watchClose}
             />
-          ))}
-        </div>
+            <div className="strip">{tiles}</div>
+          </div>
+        ) : (
+          <div className="grid" data-n={total}>{tiles}</div>
+        )}
       </main>
 
       <footer className="controls">
@@ -89,6 +95,11 @@ export default function Room({ code, name, onLeave }) {
         <button className={`ctl ${camOn ? "" : "off"}`} onClick={toggleCam} title="Camera on / off">
           {camOn ? <Video size={22} /> : <VideoOff size={22} />}
         </button>
+        {isHost && (
+          <button className="ctl accent" onClick={() => setModal(true)} title="Watch something together">
+            <Film size={22} />
+          </button>
+        )}
         <button className="ctl" onClick={() => copy(inviteLink, "Invite link")} title="Copy invite link">
           <Link2 size={22} />
         </button>
@@ -97,6 +108,12 @@ export default function Room({ code, name, onLeave }) {
         </button>
       </footer>
 
+      {modal && (
+        <WatchModal
+          onClose={() => setModal(false)}
+          onStart={(url) => { watchSet(url); setModal(false); }}
+        />
+      )}
       {toast && <div className="toast">{toast}</div>}
     </div>
   );
