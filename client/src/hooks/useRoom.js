@@ -201,9 +201,13 @@ export function useRoom(code, name) {
     () => new Promise((resolve) => socket.timeout(3000).emit("watch:sync", (err, s) => resolve(err ? null : s))),
     []
   );
+    const watchHistory = useCallback(
+    () => new Promise((resolve) => socket.timeout(3000).emit("watch:history", (err, rows) => resolve(err ? [] : rows || []))),
+    []
+  );
 
-  return {
+    return {
     status, error, localStream, peers, hostId, selfId, micOn, camOn, toggleMic, toggleCam,
-    watch, watchSet, watchControl, watchClose, watchSync,
+    watch, watchSet, watchControl, watchClose, watchSync, watchHistory,
   };
 }

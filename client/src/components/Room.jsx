@@ -8,7 +8,7 @@ import WatchModal from "./WatchModal";
 export default function Room({ code, name, onLeave }) {
   const {
     status, error, localStream, peers, hostId, selfId, micOn, camOn, toggleMic, toggleCam,
-    watch, watchSet, watchControl, watchClose, watchSync,
+    watch, watchSet, watchControl, watchClose, watchSync, watchHistory,
   } = useRoom(code, name);
 
   const [toast, setToast] = useState("");
@@ -111,6 +111,7 @@ export default function Room({ code, name, onLeave }) {
       {modal && (
         <WatchModal
           onClose={() => setModal(false)}
+          onLoadHistory={watchHistory}
           onStart={(url) => { watchSet(url); setModal(false); }}
         />
       )}

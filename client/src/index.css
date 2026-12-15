@@ -206,3 +206,14 @@ input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; border: 0; bo
   .strip .tile { height: 100px; }
   .vol, .time { display: none; }
 }
+
+
+.hist { display: flex; flex-direction: column; gap: 6px; }
+.hist-title { display: flex; align-items: center; gap: 6px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); margin-bottom: 2px; }
+.hist-item {
+  display: flex; justify-content: space-between; align-items: center; gap: 12px; text-align: left;
+  padding: 10px 14px; border-radius: 12px; font-size: 13px; transition: 0.15s;
+  background: rgba(255, 255, 255, 0.05); border: 1px solid var(--border);
+}
+.hist-item:hover { border-color: var(--accent); background: rgba(124, 92, 255, 0.12); }
+.hist-item small { color: var(--muted); white-space: nowrap; }
