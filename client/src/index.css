@@ -217,3 +217,5 @@ input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; border: 0; bo
 }
 .hist-item:hover { border-color: var(--accent); background: rgba(124, 92, 255, 0.12); }
 .hist-item small { color: var(--muted); white-space: nowrap; }
+
+.hint { margin-top: 14px; color: var(--muted); font-size: 13px; text-align: center; }

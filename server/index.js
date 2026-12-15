@@ -68,6 +68,26 @@ function hostRoom(socket) {
 /* ---------- REST ---------- */
 app.get("/health", (_, res) => res.json({ ok: true, db: isDbReady() }));
 
+// ---- ICE servers (STUN + TURN) for WebRTC ----
+const STUN = [{ urls: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"] }];
+let iceCache = { at: 0, servers: STUN };
+
+app.get("/api/ice", async (_, res) => {
+  const url = process.env.TURN_CREDENTIALS_URL;
+  if (!url) return res.json({ iceServers: STUN });
+  if (Date.now() - iceCache.at < 10 * 60 * 1000) return res.json({ iceServers: iceCache.servers });
+  try {
+    const r = await fetch(url, { signal: AbortSignal.timeout(5000) });
+    if (!r.ok) throw new Error(`TURN API answered ${r.status}`);
+    const turn = await r.json();
+    iceCache = { at: Date.now(), servers: [...STUN, ...(Array.isArray(turn) ? turn : [])] };
+  } catch (e) {
+    console.error("[ice]", e.message);
+    iceCache = { at: Date.now() - 9 * 60 * 1000, servers: STUN }; // fall back to STUN, retry in ~1 min
+  }
+  res.json({ iceServers: iceCache.servers });
+});
+
 app.post("/api/rooms", async (_, res) => {
   const code = genCode();
   rooms.set(code, newRoom(code));

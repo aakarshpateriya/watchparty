@@ -94,6 +94,7 @@ export default function Landing({ initialCode, onEnter }) {
         </form>
 
         {error && <div className="error">{error}</div>}
+        {busy && <div className="hint">Connecting… the free server can take up to a minute to wake up.</div>}
       </div>
     </div>
   );

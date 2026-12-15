@@ -1,9 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { socket } from "../socket";
+import { SERVER_URL } from "../config";
 
 const RTC_CONFIG = {
   iceServers: [{ urls: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"] }],
 };
+
+async function fetchRtcConfig() {
+  try {
+    const r = await fetch(`${SERVER_URL}/api/ice`, { signal: AbortSignal.timeout(5000) });
+    const { iceServers } = await r.json();
+    return iceServers?.length ? { iceServers } : RTC_CONFIG;
+  } catch {
+    return RTC_CONFIG;
+  }
+}
 
 async function getMedia() {
   try {
@@ -35,6 +46,7 @@ export function useRoom(code, name) {
   useEffect(() => {
     let cancelled = false;
     let local = null;
+    let rtcConfig = RTC_CONFIG;
     const pcs = new Map();
     const queues = new Map();
 
@@ -53,7 +65,7 @@ export function useRoom(code, name) {
     };
 
     const makePC = (id) => {
-      const pc = new RTCPeerConnection(RTC_CONFIG);
+      const pc = new RTCPeerConnection(rtcConfig);
       pcs.set(id, pc);
       local.getTracks().forEach((t) => pc.addTrack(t, local));
       pc.onicecandidate = (e) => {
@@ -126,6 +138,7 @@ export function useRoom(code, name) {
         if (!navigator.mediaDevices?.getUserMedia) {
           throw new Error("Camera access needs HTTPS (or localhost). Open the app via localhost or an https link.");
         }
+        rtcConfig = await fetchRtcConfig();
         local = await getMedia();
         if (cancelled) {
           local.getTracks().forEach((t) => t.stop());

@@ -2,6 +2,7 @@
   "name": "watchparty-server",
   "version": "1.0.0",
   "type": "module",
+  "engines": { "node": ">=18" },
   "scripts": {
     "dev": "node --watch index.js",
     "start": "node index.js"
