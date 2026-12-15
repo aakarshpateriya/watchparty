@@ -41,7 +41,14 @@ export function useRoom(code, name) {
   const [micOn, setMicOn] = useState(true);
   const [camOn, setCamOn] = useState(true);
   const [watch, setWatch] = useState(null); // { url, playing, time } | null
+  const [controllers, setControllers] = useState([]); // socket ids allowed to control playback
+  const [talking, setTalking] = useState(false); // push-to-talk is being held
+
   const localRef = useRef(null);
+  const applyQualityRef = useRef(null);
+  const watchingRef = useRef(false);
+  const micBeforeRef = useRef(true);
+  const releaseTimer = useRef(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -49,6 +56,35 @@ export function useRoom(code, name) {
     let rtcConfig = RTC_CONFIG;
     const pcs = new Map();
     const queues = new Map();
+
+    // While a movie plays, send smaller camera video so CPU + upload stay free for audio
+    const applyQuality = () => {
+      const watching = watchingRef.current;
+      pcs.forEach((pc) => {
+        pc.getSenders().forEach((sender) => {
+          if (!sender.track) return;
+          try {
+            const params = sender.getParameters();
+            if (!params.encodings?.length) params.encodings = [{}];
+            const enc = params.encodings[0];
+            if (sender.track.kind === "video") {
+              enc.maxBitrate = watching ? 150_000 : 1_200_000;
+              enc.maxFramerate = watching ? 15 : 30;
+              enc.scaleResolutionDownBy = watching ? 2 : 1;
+              enc.priority = watching ? "low" : "medium";
+              enc.networkPriority = watching ? "low" : "medium";
+            } else {
+              enc.priority = "high";
+              enc.networkPriority = "high";
+            }
+            sender.setParameters(params).catch(() => {});
+          } catch {
+            /* browser doesn't support this, ignore */
+          }
+        });
+      });
+    };
+    applyQualityRef.current = applyQuality;
 
     const upsertPeer = (id, patch) =>
       setPeers((prev) => ({ ...prev, [id]: { id, name: "Guest", stream: null, ...prev[id], ...patch } }));
@@ -72,6 +108,9 @@ export function useRoom(code, name) {
         if (e.candidate) socket.emit("signal", { to: id, data: { candidate: e.candidate } });
       };
       pc.ontrack = (e) => upsertPeer(id, { stream: e.streams[0] });
+      pc.onconnectionstatechange = () => {
+        if (pc.connectionState === "connected") applyQuality();
+      };
       return pc;
     };
 
@@ -108,7 +147,8 @@ export function useRoom(code, name) {
     const onPeerJoined = ({ id, name }) => upsertPeer(id, { name });
     const onPeerLeft = ({ id }) => dropPeer(id);
     const onHostChanged = ({ hostId }) => setHostId(hostId);
-    const onWatch = (s) => setWatch(s ? { ...s } : null); // new object each time so the player re-syncs
+    const onWatch = (s) => setWatch(s ? { ...s } : null);
+    const onPerm = ({ controllers }) => setControllers(controllers || []);
     const onDisconnect = () => !cancelled && setStatus("reconnecting");
 
     const join = () => {
@@ -127,6 +167,7 @@ export function useRoom(code, name) {
         setSelfId(res.selfId);
         setHostId(res.hostId);
         setWatch(res.watch ? { ...res.watch } : null);
+        setControllers(res.controllers || []);
         res.peers.forEach((p) => upsertPeer(p.id, { name: p.name }));
         setStatus("joined");
         res.peers.forEach((p) => callPeer(p.id).catch((e) => console.warn("call error", e)));
@@ -144,6 +185,7 @@ export function useRoom(code, name) {
           local.getTracks().forEach((t) => t.stop());
           return;
         }
+        local.getAudioTracks().forEach((t) => { t.contentHint = "speech"; });
         localRef.current = local;
         setLocalStream(local);
         setCamOn(local.getVideoTracks().length > 0);
@@ -154,6 +196,7 @@ export function useRoom(code, name) {
         socket.on("peer:left", onPeerLeft);
         socket.on("host:changed", onHostChanged);
         socket.on("watch:update", onWatch);
+        socket.on("perm:update", onPerm);
         socket.on("disconnect", onDisconnect);
         socket.on("connect", join);
         socket.on("connect_error", () => {
@@ -176,11 +219,13 @@ export function useRoom(code, name) {
 
     return () => {
       cancelled = true;
+      applyQualityRef.current = null;
       socket.off("signal", onSignal);
       socket.off("peer:joined", onPeerJoined);
       socket.off("peer:left", onPeerLeft);
       socket.off("host:changed", onHostChanged);
       socket.off("watch:update", onWatch);
+      socket.off("perm:update", onPerm);
       socket.off("disconnect", onDisconnect);
       socket.off("connect", join);
       socket.off("connect_error");
@@ -192,7 +237,51 @@ export function useRoom(code, name) {
     };
   }, [code, name]);
 
+  /* ----- Movie mode: mic goes silent, push-to-talk takes over ----- */
+  const watching = !!watch;
+  useEffect(() => {
+    watchingRef.current = watching;
+    applyQualityRef.current?.();
+
+    const track = localStream?.getAudioTracks()[0];
+    if (!track) return;
+    clearTimeout(releaseTimer.current);
+    if (watching) {
+      micBeforeRef.current = track.enabled; // remember the normal mic state
+      track.enabled = false;
+      setMicOn(false);
+    } else {
+      track.enabled = micBeforeRef.current; // give it back after the movie
+      setMicOn(track.enabled);
+    }
+    setTalking(false);
+  }, [watching, localStream]);
+
+  const pttStart = useCallback(() => {
+    if (!watchingRef.current) return;
+    const track = localRef.current?.getAudioTracks()[0];
+    if (!track) return;
+    clearTimeout(releaseTimer.current);
+    track.enabled = true;
+    setMicOn(true);
+    setTalking(true);
+  }, []);
+
+  const pttEnd = useCallback(() => {
+    clearTimeout(releaseTimer.current);
+    // small tail so the last word isn't clipped
+    releaseTimer.current = setTimeout(() => {
+      if (!watchingRef.current) return;
+      const track = localRef.current?.getAudioTracks()[0];
+      if (!track) return;
+      track.enabled = false;
+      setMicOn(false);
+      setTalking(false);
+    }, 300);
+  }, []);
+
   const toggleMic = useCallback(() => {
+    if (watchingRef.current) return; // during a movie only push-to-talk works
     const t = localRef.current?.getAudioTracks()[0];
     if (!t) return;
     t.enabled = !t.enabled;
@@ -206,7 +295,7 @@ export function useRoom(code, name) {
     setCamOn(t.enabled);
   }, []);
 
-  /* ----- watch party actions ----- */
+  /* ----- watch party + permissions ----- */
   const watchSet = useCallback((url) => socket.emit("watch:set", { url }), []);
   const watchControl = useCallback((playing, time) => socket.emit("watch:control", { playing, time }), []);
   const watchClose = useCallback(() => socket.emit("watch:close"), []);
@@ -214,13 +303,15 @@ export function useRoom(code, name) {
     () => new Promise((resolve) => socket.timeout(3000).emit("watch:sync", (err, s) => resolve(err ? null : s))),
     []
   );
-    const watchHistory = useCallback(
+  const watchHistory = useCallback(
     () => new Promise((resolve) => socket.timeout(3000).emit("watch:history", (err, rows) => resolve(err ? [] : rows || []))),
     []
   );
+  const setPermission = useCallback((id, allowed) => socket.emit("perm:set", { id, allowed }), []);
 
-    return {
+  return {
     status, error, localStream, peers, hostId, selfId, micOn, camOn, toggleMic, toggleCam,
     watch, watchSet, watchControl, watchClose, watchSync, watchHistory,
+    controllers, setPermission, talking, pttStart, pttEnd,
   };
 }

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Mic, MicOff, Video, VideoOff, PhoneOff, Link2, Users, KeyRound, Film } from "lucide-react";
 import { useRoom } from "../hooks/useRoom";
 import VideoTile from "./VideoTile";
@@ -9,10 +9,38 @@ export default function Room({ code, name, onLeave }) {
   const {
     status, error, localStream, peers, hostId, selfId, micOn, camOn, toggleMic, toggleCam,
     watch, watchSet, watchControl, watchClose, watchSync, watchHistory,
+    controllers, setPermission, talking, pttStart, pttEnd,
   } = useRoom(code, name);
 
   const [toast, setToast] = useState("");
   const [modal, setModal] = useState(false);
+  const watching = !!watch;
+
+  // Hold SPACE to talk while a movie is on
+  useEffect(() => {
+    if (!watching) return;
+    const typing = (t) =>
+      t && (t.tagName === "TEXTAREA" || t.isContentEditable ||
+        (t.tagName === "INPUT" && !["range", "button"].includes(t.type)));
+    const down = (e) => {
+      if (e.code !== "Space" || typing(e.target)) return;
+      e.preventDefault();
+      if (!e.repeat) pttStart();
+    };
+    const up = (e) => {
+      if (e.code !== "Space" || typing(e.target)) return;
+      e.preventDefault();
+      pttEnd();
+    };
+    window.addEventListener("keydown", down);
+    window.addEventListener("keyup", up);
+    window.addEventListener("blur", pttEnd);
+    return () => {
+      window.removeEventListener("keydown", down);
+      window.removeEventListener("keyup", up);
+      window.removeEventListener("blur", pttEnd);
+    };
+  }, [watching, pttStart, pttEnd]);
 
   const copy = async (text, label) => {
     try { await navigator.clipboard.writeText(text); } catch { /* ignore */ }
@@ -42,15 +70,34 @@ export default function Room({ code, name, onLeave }) {
   }
 
   const isHost = selfId === hostId;
+  const canControl = isHost || controllers.includes(selfId);
   const remote = Object.values(peers);
   const total = remote.length + 1;
   const inviteLink = `${window.location.origin}/?room=${code}`;
 
   const tiles = (
     <>
-      <VideoTile stream={localStream} name={name} isSelf isHost={isHost} showAvatar={!camOn} micOff={!micOn} />
+      <VideoTile
+        stream={localStream}
+        name={name}
+        isSelf
+        isHost={isHost}
+        showAvatar={!camOn}
+        micOff={!micOn}
+        talking={talking}
+        isController={!isHost && controllers.includes(selfId)}
+      />
       {remote.map((p) => (
-        <VideoTile key={p.id} stream={p.stream} name={p.name} isHost={p.id === hostId} showAvatar={!p.stream} />
+        <VideoTile
+          key={p.id}
+          stream={p.stream}
+          name={p.name}
+          isHost={p.id === hostId}
+          showAvatar={!p.stream}
+          isController={controllers.includes(p.id)}
+          canManage={isHost}
+          onTogglePerm={() => setPermission(p.id, !controllers.includes(p.id))}
+        />
       ))}
     </>
   );
@@ -66,7 +113,9 @@ export default function Room({ code, name, onLeave }) {
           {status === "reconnecting" && <div className="chip">Reconnecting…</div>}
         </div>
         <div className="chip hide-sm">
-          {isHost ? "👑 You are the host" : watch ? "🎬 Watching with the group" : "Guest"}
+          {watching
+            ? "🎙️ Movie mode: hold the mic button or Space to talk"
+            : isHost ? "👑 You are the host" : "Guest"}
         </div>
       </header>
 
@@ -77,6 +126,7 @@ export default function Room({ code, name, onLeave }) {
               key={watch.url}
               watch={watch}
               isHost={isHost}
+              canControl={canControl}
               onControl={watchControl}
               onSync={watchSync}
               onClose={watchClose}
@@ -89,9 +139,27 @@ export default function Room({ code, name, onLeave }) {
       </main>
 
       <footer className="controls">
-        <button className={`ctl ${micOn ? "" : "off"}`} onClick={toggleMic} title="Mute / unmute">
-          {micOn ? <Mic size={22} /> : <MicOff size={22} />}
-        </button>
+        {watching ? (
+          <button
+            className={`ctl ptt ${talking ? "talking" : ""}`}
+            title="Hold to talk (or hold Space)"
+            onPointerDown={(e) => {
+              e.currentTarget.setPointerCapture(e.pointerId);
+              pttStart();
+            }}
+            onPointerUp={pttEnd}
+            onPointerCancel={pttEnd}
+            onLostPointerCapture={pttEnd}
+            onContextMenu={(e) => e.preventDefault()}
+          >
+            {talking ? <Mic size={22} /> : <MicOff size={22} />}
+            <span>{talking ? "Talking…" : "Hold to talk"}</span>
+          </button>
+        ) : (
+          <button className={`ctl ${micOn ? "" : "off"}`} onClick={toggleMic} title="Mute / unmute">
+            {micOn ? <Mic size={22} /> : <MicOff size={22} />}
+          </button>
+        )}
         <button className={`ctl ${camOn ? "" : "off"}`} onClick={toggleCam} title="Camera on / off">
           {camOn ? <Video size={22} /> : <VideoOff size={22} />}
         </button>

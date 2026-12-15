@@ -22,11 +22,17 @@ app.use(express.json());
 const server = http.createServer(app);
 const io = new Server(server, { cors: { origin: ORIGINS } });
 
-/** Live state stays in memory (fast). Postgres remembers rooms + history. */
+/**
+ * rooms: Map<code, {
+ *   code, hostId, members: Map<socketId,{name,joinedAt}>, emptySince,
+ *   watch: null | { url, playing, time, updatedAt },
+ *   controllers: Set<socketId>   // guests the host allowed to play/pause/seek
+ * }>
+ */
 const rooms = new Map();
 
 const newRoom = (code) => ({
-  code, hostId: null, members: new Map(), emptySince: Date.now(), watch: null,
+  code, hostId: null, members: new Map(), emptySince: Date.now(), watch: null, controllers: new Set(),
 });
 
 function genCode() {
@@ -39,13 +45,12 @@ function genCode() {
 
 const normCode = (c) => String(c || "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6);
 
-// Memory first; otherwise revive the room from the database (e.g. after a restart)
 async function getRoom(code) {
   if (code.length !== 6) return null;
   let room = rooms.get(code);
   if (room) return room;
   if (!(await roomExistsInDb(code))) return null;
-  room = rooms.get(code); // re-check: someone may have revived it while we waited
+  room = rooms.get(code);
   if (!room) {
     room = newRoom(code);
     rooms.set(code, room);
@@ -60,9 +65,17 @@ function snapshot(room) {
   return { url: w.url, playing: w.playing, time };
 }
 
+// Room, only if this socket is the host
 function hostRoom(socket) {
   const room = rooms.get(socket.data.code);
   return room && room.hostId === socket.id ? room : null;
+}
+
+// Room, only if this socket is the host OR has been given control
+function controlRoom(socket) {
+  const room = rooms.get(socket.data.code);
+  if (!room) return null;
+  return room.hostId === socket.id || room.controllers.has(socket.id) ? room : null;
 }
 
 /* ---------- REST ---------- */
@@ -83,7 +96,7 @@ app.get("/api/ice", async (_, res) => {
     iceCache = { at: Date.now(), servers: [...STUN, ...(Array.isArray(turn) ? turn : [])] };
   } catch (e) {
     console.error("[ice]", e.message);
-    iceCache = { at: Date.now() - 9 * 60 * 1000, servers: STUN }; // fall back to STUN, retry in ~1 min
+    iceCache = { at: Date.now() - 9 * 60 * 1000, servers: STUN };
   }
   res.json({ iceServers: iceCache.servers });
 });
@@ -102,6 +115,8 @@ app.get("/api/rooms/:code", async (req, res) => {
 });
 
 /* ---------- Realtime ---------- */
+const sendPerms = (room) => io.to(room.code).emit("perm:update", { controllers: [...room.controllers] });
+
 function leaveRoom(socket) {
   const code = socket.data.code;
   if (!code) return;
@@ -112,15 +127,26 @@ function leaveRoom(socket) {
   if (!room) return;
 
   room.members.delete(socket.id);
+  const hadPerm = room.controllers.delete(socket.id);
   io.to(code).emit("peer:left", { id: socket.id });
 
   if (room.members.size === 0) {
     room.hostId = null;
     room.watch = null;
+    room.controllers.clear();
     room.emptySince = Date.now();
-  } else if (room.hostId === socket.id) {
-    room.hostId = room.members.keys().next().value;
+    return;
+  }
+
+  if (room.hostId === socket.id) {
+    const ids = [...room.members.keys()];
+    // prefer someone who already had control, otherwise the longest-staying member
+    room.hostId = ids.find((id) => room.controllers.has(id)) ?? ids[0];
+    room.controllers.delete(room.hostId);
     io.to(code).emit("host:changed", { hostId: room.hostId });
+    sendPerms(room);
+  } else if (hadPerm) {
+    sendPerms(room);
   }
 }
 
@@ -133,7 +159,7 @@ io.on("connection", (socket) => {
     const name = String(payload?.name || "").trim().slice(0, 24) || "Guest";
     const room = await getRoom(code);
 
-    if (socket.disconnected) return; // left while we were checking the database
+    if (socket.disconnected) return;
     if (!room) return ack({ ok: false, error: "Room not found. Check the key and try again." });
     if (room.members.size >= MAX_USERS) return ack({ ok: false, error: "This room is full (max 5 people)." });
 
@@ -148,7 +174,14 @@ io.on("connection", (socket) => {
     socket.to(code).emit("peer:joined", { id: socket.id, name });
     touchRoom(code);
 
-    ack({ ok: true, selfId: socket.id, hostId: room.hostId, peers, watch: snapshot(room) });
+    ack({
+      ok: true,
+      selfId: socket.id,
+      hostId: room.hostId,
+      peers,
+      watch: snapshot(room),
+      controllers: [...room.controllers],
+    });
   });
 
   socket.on("signal", ({ to, data } = {}) => {
@@ -158,7 +191,19 @@ io.on("connection", (socket) => {
     io.to(to).emit("signal", { from: socket.id, data });
   });
 
+  /* ----- Permissions (host only) ----- */
+  socket.on("perm:set", (payload) => {
+    const room = hostRoom(socket);
+    if (!room) return;
+    const id = String(payload?.id || "");
+    if (id === socket.id || !room.members.has(id)) return;
+    if (payload?.allowed) room.controllers.add(id);
+    else room.controllers.delete(id);
+    sendPerms(room);
+  });
+
   /* ----- Watch party ----- */
+  // Choosing / ending the movie: host only
   socket.on("watch:set", (payload) => {
     const room = hostRoom(socket);
     if (!room) return;
@@ -176,15 +221,16 @@ io.on("connection", (socket) => {
     touchRoom(room.code);
   });
 
+  // Play / pause / seek: host or allowed controllers
   socket.on("watch:control", (payload) => {
-    const room = hostRoom(socket);
+    const room = controlRoom(socket);
     if (!room || !room.watch) return;
     const time = Number(payload?.time);
     if (!Number.isFinite(time) || time < 0) return;
     room.watch.playing = !!payload?.playing;
     room.watch.time = time;
     room.watch.updatedAt = Date.now();
-    socket.to(room.code).emit("watch:update", snapshot(room));
+    socket.to(room.code).emit("watch:update", snapshot(room)); // everyone except the sender
   });
 
   socket.on("watch:close", () => {
@@ -209,7 +255,6 @@ io.on("connection", (socket) => {
   socket.on("disconnect", () => leaveRoom(socket));
 });
 
-// Free memory of empty rooms (the database still remembers them)
 setInterval(() => {
   const now = Date.now();
   for (const [code, room] of rooms) {
@@ -219,7 +264,6 @@ setInterval(() => {
   }
 }, 30 * 1000);
 
-// Once an hour: delete rooms unused for 30 days
 setInterval(() => purgeOldRooms(), 60 * 60 * 1000);
 
 server.listen(PORT, () => console.log(`WatchParty server running on http://localhost:${PORT}`));

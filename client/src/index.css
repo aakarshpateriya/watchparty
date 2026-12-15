@@ -219,3 +219,33 @@ input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; border: 0; bo
 .hist-item small { color: var(--muted); white-space: nowrap; }
 
 .hint { margin-top: 14px; color: var(--muted); font-size: 13px; text-align: center; }
+
+
+
+
+/* ---------- Push-to-talk ---------- */
+.ctl.ptt {
+  width: auto; padding: 0 22px; gap: 10px; display: flex; align-items: center; border-radius: 999px;
+  font-weight: 700; font-size: 14px; touch-action: none; user-select: none; -webkit-user-select: none;
+}
+.ctl.ptt.talking {
+  background: #2ee6a6; color: #04130d; box-shadow: 0 0 0 6px rgba(46, 230, 166, 0.25);
+  animation: pulse 1s ease-in-out infinite;
+}
+@keyframes pulse { 50% { box-shadow: 0 0 0 12px rgba(46, 230, 166, 0.05); } }
+.tile.talking { border-color: #2ee6a6; box-shadow: 0 0 0 3px rgba(46, 230, 166, 0.45); }
+
+/* ---------- Permissions ---------- */
+.perm-btn {
+  position: absolute; top: 10px; right: 10px; z-index: 3; display: flex; align-items: center; gap: 6px;
+  padding: 6px 11px; border-radius: 999px; font-size: 12px; font-weight: 600; transition: 0.15s;
+  background: rgba(0, 0, 0, 0.55); backdrop-filter: blur(8px); border: 1px solid var(--border);
+}
+.perm-btn:hover { border-color: var(--accent); }
+.perm-btn.on { background: linear-gradient(135deg, var(--accent), var(--accent2)); border-color: transparent; }
+.perm-badge {
+  position: absolute; top: 10px; right: 10px; display: flex; align-items: center; gap: 5px;
+  padding: 5px 10px; border-radius: 999px; font-size: 11px; font-weight: 700;
+  background: rgba(124, 92, 255, 0.75); backdrop-filter: blur(8px);
+}
+.strip .perm-btn, .strip .perm-badge { top: 6px; right: 6px; font-size: 10px; padding: 4px 8px; }

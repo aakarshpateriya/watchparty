@@ -127,14 +127,14 @@ const fmt = (s) => {
   return (h ? `${h}:${String(m).padStart(2, "0")}` : `${m}`) + `:${String(sec).padStart(2, "0")}`;
 };
 
-export default function Player({ watch, isHost, onControl, onSync, onClose }) {
+export default function Player({ watch, isHost, canControl, onControl, onSync, onClose }) {
   const media = useMemo(() => parseMedia(watch.url), [watch.url]);
   const engineRef = useRef(null);
   const pendingRef = useRef(null);
   const wantRef = useRef(false);
   const wrapRef = useRef(null);
-  const isHostRef = useRef(isHost);
-  isHostRef.current = isHost;
+  const driverRef = useRef(false);       // true = I was the last one to press play/pause/seek
+  const lastRemoteRef = useRef(Date.now());
 
   const [ready, setReady] = useState(false);
   const [err, setErr] = useState(media ? "" : "That link isn't valid.");
@@ -145,7 +145,7 @@ export default function Player({ watch, isHost, onControl, onSync, onClose }) {
   const [muted, setMuted] = useState(false);
   const [isFs, setIsFs] = useState(false);
 
-  /* Bring this player to the given { playing, time } (used by guests) */
+  /* Bring this player to the given { playing, time } */
   const apply = useCallback((s) => {
     const e = engineRef.current;
     if (!e) { pendingRef.current = s; return; }
@@ -154,7 +154,6 @@ export default function Player({ watch, isHost, onControl, onSync, onClose }) {
     if (Math.abs(e.getTime() - s.time) > (s.playing ? 1.2 : 0.3)) e.seek(s.time);
     if (s.playing && !e.isPlaying()) {
       Promise.resolve(e.play()).catch(() => setBlocked(true));
-      // browser may silently refuse autoplay -> offer a button
       setTimeout(() => {
         if (engineRef.current === e && wantRef.current && !e.isPlaying()) setBlocked(true);
       }, 2500);
@@ -166,15 +165,17 @@ export default function Player({ watch, isHost, onControl, onSync, onClose }) {
   const handleEngine = useCallback((e) => {
     engineRef.current = e;
     setReady(!!e);
-    if (e && pendingRef.current && !isHostRef.current) apply(pendingRef.current);
+    if (e && pendingRef.current) apply(pendingRef.current);
   }, [apply]);
 
   const handleError = useCallback((m) => setErr(m), []);
 
-  // Guests follow every update from the server
+  // EVERYONE follows updates from whoever controls (the server never echoes to the sender)
   useEffect(() => {
-    if (!isHost) apply(watch);
-  }, [watch, isHost, apply]);
+    driverRef.current = false;
+    lastRemoteRef.current = Date.now();
+    apply(watch);
+  }, [watch, apply]);
 
   // UI polling
   useEffect(() => {
@@ -188,15 +189,17 @@ export default function Player({ watch, isHost, onControl, onSync, onClose }) {
     return () => clearInterval(id);
   }, []);
 
-  // Host heartbeat: lets guests correct drift
+  // Heartbeat from whoever last pressed a button (host takes over if it's been quiet)
   useEffect(() => {
-    if (!isHost) return;
+    if (!canControl) return;
     const id = setInterval(() => {
       const e = engineRef.current;
-      if (e && e.isPlaying()) onControl(true, e.getTime());
+      if (!e || !e.isPlaying()) return;
+      const quiet = Date.now() - lastRemoteRef.current > 6000;
+      if (driverRef.current || (isHost && quiet)) onControl(true, e.getTime());
     }, 4000);
     return () => clearInterval(id);
-  }, [isHost, onControl]);
+  }, [canControl, isHost, onControl]);
 
   useEffect(() => {
     const f = () => setIsFs(!!document.fullscreenElement);
@@ -204,33 +207,36 @@ export default function Player({ watch, isHost, onControl, onSync, onClose }) {
     return () => document.removeEventListener("fullscreenchange", f);
   }, []);
 
-  /* Host actions */
-  const hostPlay = () => {
+  /* Actions for host + allowed controllers */
+  const doPlay = () => {
     const e = engineRef.current;
     if (!e) return;
+    driverRef.current = true;
     wantRef.current = true;
     e.play();
     onControl(true, e.getTime());
   };
-  const hostPause = () => {
+  const doPause = () => {
     const e = engineRef.current;
     if (!e) return;
+    driverRef.current = true;
     wantRef.current = false;
     e.pause();
     onControl(false, e.getTime());
   };
-  const hostToggle = () => (ui.playing ? hostPause() : hostPlay());
+  const doToggle = () => (ui.playing ? doPause() : doPlay());
   const commitSeek = () => {
     if (scrub == null) return;
     const e = engineRef.current;
     if (e) {
+      driverRef.current = true;
       e.seek(scrub);
       onControl(wantRef.current || e.isPlaying(), scrub);
     }
     setScrub(null);
   };
 
-  /* Guest action */
+  /* Anyone: re-sync with the room */
   const resync = async () => {
     const s = await onSync();
     if (s) {
@@ -239,7 +245,6 @@ export default function Player({ watch, isHost, onControl, onSync, onClose }) {
     }
   };
 
-  /* Everyone: volume + fullscreen */
   const changeVol = (x) => {
     setVol(x);
     setMuted(x === 0);
@@ -269,8 +274,7 @@ export default function Player({ watch, isHost, onControl, onSync, onClose }) {
           <HtmlVideo src={watch.url} isHls={media.kind === "hls"} onEngine={handleEngine} onError={handleError} />
         )}
 
-        {/* invisible shield: nobody clicks the raw video; host can click to play/pause */}
-        <div className="shield" onClick={isHost ? hostToggle : undefined} onDoubleClick={toggleFs} />
+        <div className="shield" onClick={canControl ? doToggle : undefined} onDoubleClick={toggleFs} />
 
         {!ready && !err && (
           <div className="player-msg"><div className="spinner" /><span>Loading movie…</span></div>
@@ -282,7 +286,7 @@ export default function Player({ watch, isHost, onControl, onSync, onClose }) {
             {isHost && <button className="btn-ghost" onClick={onClose}>Choose another link</button>}
           </div>
         )}
-        {blocked && !isHost && !err && (
+        {blocked && !err && (
           <div className="player-msg">
             <button className="btn-primary join-play" onClick={resync}>
               <Play size={18} /> Tap to join the movie
@@ -294,9 +298,9 @@ export default function Player({ watch, isHost, onControl, onSync, onClose }) {
       <div className="player-bar">
         <button
           className="pbtn main"
-          onClick={hostToggle}
-          disabled={!isHost}
-          title={isHost ? "Play / pause for everyone" : "Only the host controls playback"}
+          onClick={doToggle}
+          disabled={!canControl}
+          title={canControl ? "Play / pause for everyone" : "Ask the host to give you control"}
         >
           {ui.playing ? <Pause size={18} /> : <Play size={18} />}
         </button>
@@ -310,7 +314,7 @@ export default function Player({ watch, isHost, onControl, onSync, onClose }) {
           max={ui.dur || 1}
           step={0.1}
           value={shownTime}
-          disabled={!isHost}
+          disabled={!canControl}
           style={{ "--p": `${pct}%` }}
           onChange={(e) => setScrub(parseFloat(e.target.value))}
           onPointerUp={commitSeek}
@@ -331,11 +335,9 @@ export default function Player({ watch, isHost, onControl, onSync, onClose }) {
           onChange={(e) => changeVol(parseFloat(e.target.value))}
         />
 
-        {!isHost && (
-          <button className="pbtn" onClick={resync} title="Re-sync with host">
-            <RefreshCw size={17} />
-          </button>
-        )}
+        <button className="pbtn" onClick={resync} title="Re-sync with the room">
+          <RefreshCw size={17} />
+        </button>
         <button className="pbtn" onClick={toggleFs} title="Fullscreen">
           {isFs ? <Minimize size={18} /> : <Maximize size={18} />}
         </button>
