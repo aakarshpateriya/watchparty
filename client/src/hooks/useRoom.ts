@@ -172,7 +172,6 @@ export function useRoom(code: string, name: string, prefs?: MediaPreferences) {
       const pc = new RTCPeerConnection(rtcConfig);
       watchPcs.set(id, pc);
       watchStreamRef.current?.getTracks().forEach((t) => pc.addTrack(t, watchStreamRef.current!));
-      applyWatchStreamQuality(pc);
 
       pc.onicecandidate = (e) => {
         if (e.candidate) {
@@ -185,7 +184,24 @@ export function useRoom(code: string, name: string, prefs?: MediaPreferences) {
       };
 
       pc.ontrack = (e) => {
-        setRemoteWatchStream(e.streams[0] ?? null);
+        const incoming = e.streams[0];
+        if (incoming) {
+          setRemoteWatchStream(incoming);
+        } else {
+          setRemoteWatchStream((prev) => {
+            const next = prev ? new MediaStream(prev.getTracks()) : new MediaStream();
+            next.addTrack(e.track);
+            return next;
+          });
+        }
+      };
+
+      pc.onconnectionstatechange = () => {
+        if (pc.connectionState === "connected") {
+          applyWatchStreamQuality(pc);
+        } else if (pc.connectionState === "failed") {
+          void pc.restartIce?.();
+        }
       };
 
       return pc;
@@ -612,13 +628,12 @@ export function useRoom(code: string, name: string, prefs?: MediaPreferences) {
     watchPcsRef.current.clear();
     watchStreamRef.current = stream;
 
-    if (!stream) return;
+    if (!stream || stream.getTracks().length === 0) return;
 
     Object.keys(peersRef.current).forEach((peerId) => {
       const pc = new RTCPeerConnection(rtcConfigRef.current);
       watchPcsRef.current.set(peerId, pc);
       stream.getTracks().forEach((t) => pc.addTrack(t, stream));
-      applyWatchStreamQuality(pc);
       pc.onicecandidate = (e) => {
         if (e.candidate) {
           socket.emit("signal", {
@@ -626,6 +641,13 @@ export function useRoom(code: string, name: string, prefs?: MediaPreferences) {
             channel: "watch",
             data: { candidate: e.candidate },
           });
+        }
+      };
+      pc.onconnectionstatechange = () => {
+        if (pc.connectionState === "connected") {
+          applyWatchStreamQuality(pc);
+        } else if (pc.connectionState === "failed") {
+          void pc.restartIce?.();
         }
       };
       void (async () => {

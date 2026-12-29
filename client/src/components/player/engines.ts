@@ -12,15 +12,17 @@ export interface PlayerEngine {
   requestPiP?: () => Promise<void>;
 }
 
-export function makeVideoEngine(video: HTMLVideoElement): PlayerEngine {
+export function makeVideoEngine(video: HTMLVideoElement, isLiveStream = false): PlayerEngine {
   return {
     play: () => video.play(),
-    pause: () => video.pause(),
+    pause: () => {
+      if (!isLiveStream) video.pause();
+    },
     seek: (time) => {
-      video.currentTime = time;
+      if (!isLiveStream) video.currentTime = time;
     },
     getTime: () => video.currentTime || 0,
-    getDuration: () => (Number.isFinite(video.duration) ? video.duration : 0),
+    getDuration: () => (isLiveStream || !Number.isFinite(video.duration) ? 0 : video.duration),
     isPlaying: () => !video.paused && !video.ended,
     setVolume: (vol) => {
       video.volume = vol;
@@ -29,7 +31,7 @@ export function makeVideoEngine(video: HTMLVideoElement): PlayerEngine {
       video.muted = muted;
     },
     setRate: (rate) => {
-      video.playbackRate = rate;
+      if (!isLiveStream) video.playbackRate = rate;
     },
     getRate: () => video.playbackRate || 1,
     requestPiP: async () => {

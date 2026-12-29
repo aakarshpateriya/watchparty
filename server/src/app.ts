@@ -23,10 +23,17 @@ export interface AppDependencies {
 
 export function createServerApp(deps: AppDependencies) {
   const { env, logger, repo, enableRateLimit = env.nodeEnv !== "test" } = deps;
-  const iceService = deps.iceService ?? createIceService(env.turnCredentialsUrl, logger);
+  const iceService =
+    deps.iceService ??
+    createIceService(env.turnCredentialsUrl, logger, {
+      urls: env.turnUrls,
+      username: env.turnUsername,
+      credential: env.turnCredential,
+    });
   const roomManager = createRoomManager(repo);
 
   const app = express();
+  app.set("trust proxy", 1);
   app.use(
     helmet({
       crossOriginEmbedderPolicy: false,

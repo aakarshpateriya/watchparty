@@ -2,8 +2,8 @@ import { useEffect, useRef } from "react";
 import { makeVideoEngine, type PlayerEngine } from "./engines";
 
 interface CapturableVideo extends HTMLVideoElement {
-  captureStream?: () => MediaStream;
-  mozCaptureStream?: () => MediaStream;
+  captureStream?: (frameRate?: number) => MediaStream;
+  mozCaptureStream?: (frameRate?: number) => MediaStream;
 }
 
 interface HtmlVideoProps {
@@ -36,7 +36,8 @@ export default function HtmlVideo({
     if (remoteStream !== undefined) {
       if (remoteStream) {
         video.srcObject = remoteStream;
-        onEngine(makeVideoEngine(video));
+        void video.play().catch(() => {});
+        onEngine(makeVideoEngine(video, true));
       } else {
         video.srcObject = null;
         onEngine(null);
@@ -56,7 +57,7 @@ export default function HtmlVideo({
       const captureFn = video.captureStream ?? video.mozCaptureStream;
       if (typeof captureFn === "function") {
         captured = true;
-        onCaptureStream(captureFn.call(video));
+        onCaptureStream(captureFn.call(video, 24));
       }
     };
 
